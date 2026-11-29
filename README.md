@@ -13,7 +13,7 @@ Download `app-arm64-v8a-release.apk` from [Releases](https://github.com/myrnop/b
 
 ## Build
 ```bash
-git clone [https://github.com/myrnop/bytesweeper-android.git](https://github.com/myrnop/bytesweeper-android.git)
+git clone https://github.com/myrnop/bytesweeper-android.git
 cd bytesweeper-android
 flutter build apk --release --split-per-abi
 

@@ -980,6 +980,107 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     }
   }
 
+  bool _isBoardSolvable(int startR, int startC) {
+    final simRevealed = List.generate(_rows, (_) => List.filled(_cols, false));
+    final simFlagged = List.generate(_rows, (_) => List.filled(_cols, false));
+    int safeToReveal = _rows * _cols - _numGlitches;
+    int revealedCount = 0;
+
+    void simReveal(int r, int c) {
+      final stack = <(int, int)>[(r, c)];
+      while (stack.isNotEmpty) {
+        final (cr, cc) = stack.removeLast();
+        if (simRevealed[cr][cc] || simFlagged[cr][cc]) continue;
+        final t = _tiles[cr][cc];
+        if (t.isGlitch) return;
+        simRevealed[cr][cc] = true;
+        revealedCount++;
+        if (t.warpTarget != null) {
+          stack.add(t.warpTarget!);
+        }
+        if (t.adjacentGlitches == 0) {
+          for (final n in _neighbors(cr, cc)) {
+            if (!simRevealed[n.$1][n.$2] && !simFlagged[n.$1][n.$2]) {
+              stack.add(n);
+            }
+          }
+        }
+      }
+    }
+
+    simReveal(startR, startC);
+
+    bool progress = true;
+    while (progress && revealedCount < safeToReveal) {
+      progress = false;
+
+      // Build frontier constraints: (unrevealedCellsSet, remainingGlitches)
+      final constraints = <(Set<(int, int)>, int)>[];
+
+      for (int r = 0; r < _rows; r++) {
+        for (int c = 0; c < _cols; c++) {
+          if (!simRevealed[r][c]) continue;
+          final clue = _tiles[r][c].adjacentGlitches;
+          if (clue == 0) continue;
+
+          int flags = 0;
+          final unknown = <(int, int)>{};
+          for (final (nr, nc) in _neighbors(r, c)) {
+            if (simFlagged[nr][nc]) {
+              flags++;
+            } else if (!simRevealed[nr][nc]) {
+              unknown.add((nr, nc));
+            }
+          }
+          if (unknown.isEmpty) continue;
+
+          final rem = clue - flags;
+          if (rem == 0) {
+            for (final (ur, uc) in unknown) {
+              simReveal(ur, uc);
+            }
+            progress = true;
+          } else if (rem == unknown.length) {
+            for (final (ur, uc) in unknown) {
+              simFlagged[ur][uc] = true;
+            }
+            progress = true;
+          } else {
+            constraints.add((unknown, rem));
+          }
+        }
+      }
+
+      if (progress) continue;
+
+      // Subset difference deduction (e.g. overlapping 1 and 2 clues)
+      for (int i = 0; i < constraints.length && !progress; i++) {
+        final (setA, remA) = constraints[i];
+        for (int j = 0; j < constraints.length && !progress; j++) {
+          if (i == j) continue;
+          final (setB, remB) = constraints[j];
+          if (setA.length < setB.length && setB.containsAll(setA)) {
+            final diff = setB.difference(setA);
+            final diffRem = remB - remA;
+            if (diffRem == 0) {
+              for (final (ur, uc) in diff) {
+                simReveal(ur, uc);
+              }
+              progress = true;
+            } else if (diffRem == diff.length) {
+              for (final (ur, uc) in diff) {
+                simFlagged[ur][uc] = true;
+              }
+              progress = true;
+            }
+          }
+        }
+      }
+    }
+
+    return revealedCount == safeToReveal;
+  }
+
   void _populateBoard(int safeR, int safeC) {
     if (_activeConfig.isTutorial) {
       const tutorialGlitches = [(0, 0), (0, 5), (5, 0), (3, 5)];
@@ -1001,7 +1102,30 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       return;
     }
 
-    final rng = Random(_boardSeed + safeR * 31 + safeC);
+    final useNoGuess = !(_activeConfig.isOverclock &&
+        _activeDirective == OverclockDirective.corruptedSensor);
+    final maxAttempts = useNoGuess ? 40 : 1;
+
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      for (int r = 0; r < _rows; r++) {
+        for (int c = 0; c < _cols; c++) {
+          final t = _tiles[r][c];
+          t.isGlitch = false;
+          t.adjacentGlitches = 0;
+          t.encryptionLayers = 0;
+          t.warpTarget = null;
+          t.isLiarTile = false;
+        }
+      }
+      _generateCandidateLayout(safeR, safeC, attempt);
+      if (!useNoGuess || _isBoardSolvable(safeR, safeC)) {
+        break;
+      }
+    }
+  }
+
+  void _generateCandidateLayout(int safeR, int safeC, int attempt) {
+    final rng = Random(_boardSeed + safeR * 31 + safeC + attempt * 997);
 
     final forbidden = <(int, int)>{};
     for (int r = safeR - 1; r <= safeR + 1; r++) {
