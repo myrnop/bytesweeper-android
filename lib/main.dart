@@ -309,6 +309,9 @@ enum OverclockDirective {
   deepScan,
   corruptedSensor,
   empOverdrive,
+  quantumLink,
+  kineticSiphon,
+  aegisProtocol,
 }
 
 extension OverclockDirectiveInfo on OverclockDirective {
@@ -319,6 +322,9 @@ extension OverclockDirectiveInfo on OverclockDirective {
         OverclockDirective.deepScan => 'Deep Scan',
         OverclockDirective.corruptedSensor => 'Corrupted Sensor',
         OverclockDirective.empOverdrive => 'EMP Overdrive',
+        OverclockDirective.quantumLink => 'Quantum Link',
+        OverclockDirective.kineticSiphon => 'Kinetic Siphon',
+        OverclockDirective.aegisProtocol => 'Aegis Protocol',
       };
 
   String get icon => switch (this) {
@@ -328,6 +334,9 @@ extension OverclockDirectiveInfo on OverclockDirective {
         OverclockDirective.deepScan => '📡',
         OverclockDirective.corruptedSensor => '⚠️',
         OverclockDirective.empOverdrive => '💥',
+        OverclockDirective.quantumLink => '🔗',
+        OverclockDirective.kineticSiphon => '⚙️',
+        OverclockDirective.aegisProtocol => '💠',
       };
 
   String get upside => switch (this) {
@@ -337,6 +346,9 @@ extension OverclockDirectiveInfo on OverclockDirective {
         OverclockDirective.deepScan => 'Free 3×3 Radar scan on first tap',
         OverclockDirective.corruptedSensor => 'Gain +3⚡ Energy immediately',
         OverclockDirective.empOverdrive => 'Auto-flags 1 Glitch on wave start',
+        OverclockDirective.quantumLink => 'Warp Nodes also scan a 3×3 zone at exit',
+        OverclockDirective.kineticSiphon => '10× Sweep Combo restores +1🛡️ Shield',
+        OverclockDirective.aegisProtocol => 'Auto-Patch buffer absorbs 1 Glitch hit',
       };
 
   String get downside => switch (this) {
@@ -346,6 +358,9 @@ extension OverclockDirectiveInfo on OverclockDirective {
         OverclockDirective.deepScan => '+2 extra 🔒 Encrypted Firewalls',
         OverclockDirective.corruptedSensor => '1 numbered tile lies by ±1',
         OverclockDirective.empOverdrive => '+3 extra 👾 Glitches this wave',
+        OverclockDirective.quantumLink => '+2 extra 🔒 Encrypted Firewalls',
+        OverclockDirective.kineticSiphon => '+2 extra 👾 Glitches this wave',
+        OverclockDirective.aegisProtocol => 'Start wave with -1⚡ Energy (min 0)',
       };
 }
 class ByteSweeperApp extends StatefulWidget {
@@ -523,6 +538,13 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   int _overclockWave = 1;
   int _bestOverclockWave = 0;
   OverclockDirective? _activeDirective;
+  int _comboCount = 0;
+  DateTime? _lastSafeRevealAt;
+  bool _aegisBufferActive = false;
+  int _runPeakCombo = 0;
+  int _runTilesSwept = 0;
+  double _runBest3bvSec = 0.0;
+  final List<OverclockDirective> _runDirectivesDrafted = [];
   final Map<int, int> _bestTimes = {};
 
   // Daily Challenge state
@@ -881,11 +903,20 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     if (!keepOverclockRun) {
       _overclockWave = 1;
       _activeDirective = null;
+      _runPeakCombo = 0;
+      _runTilesSwept = 0;
+      _runBest3bvSec = 0.0;
+      _runDirectivesDrafted.clear();
     }
+
+    _comboCount = 0;
+    _lastSafeRevealAt = null;
+    _aegisBufferActive = false;
 
     int extraGlitches = 0;
     int extraEncrypted = 0;
     if (cfg.isOverclock && keepOverclockRun && _activeDirective != null) {
+      _runDirectivesDrafted.add(_activeDirective!);
       switch (_activeDirective!) {
         case OverclockDirective.overchargeCapacitor:
           _shields = max(1, _shields - 1);
@@ -901,6 +932,13 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
           _energy += 3;
         case OverclockDirective.empOverdrive:
           extraGlitches += 3;
+        case OverclockDirective.quantumLink:
+          extraEncrypted += 2;
+        case OverclockDirective.kineticSiphon:
+          extraGlitches += 2;
+        case OverclockDirective.aegisProtocol:
+          _aegisBufferActive = true;
+          _energy = max(0, _energy - 1);
       }
     }
 
@@ -1545,6 +1583,16 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     tile.revealed = true;
 
     if (tile.isGlitch) {
+      _comboCount = 0;
+      if (_aegisBufferActive) {
+        _aegisBufferActive = false;
+        tile.patched = true;
+        HapticFeedback.mediumImpact();
+        _audio.play('patch');
+        _statusFeed =
+            '💠 Aegis Protocol auto-patched Glitch at (${r + 1}, ${c + 1})! Shields intact.';
+        return;
+      }
       tile.triggeredGlitch = true;
       HapticFeedback.heavyImpact();
       _audio.play('hit');
@@ -1556,6 +1604,34 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         _endGame(won: false);
       }
       return;
+    }
+
+    _runTilesSwept++;
+    if (playSound) {
+      final now = DateTime.now();
+      if (_lastSafeRevealAt != null &&
+          now.difference(_lastSafeRevealAt!).inMilliseconds <= 2200) {
+        _comboCount++;
+      } else {
+        _comboCount = 1;
+      }
+      _lastSafeRevealAt = now;
+      if (_comboCount > _runPeakCombo) _runPeakCombo = _comboCount;
+
+      if (_comboCount > 0 && _comboCount % 10 == 0) {
+        _energy += 1;
+        final siphon = _activeConfig.isOverclock &&
+            _activeDirective == OverclockDirective.kineticSiphon &&
+            _shields < 3;
+        if (siphon) {
+          _shields++;
+          _statusFeed =
+              '🔥 $_comboCount× Combo + Kinetic Siphon! +1⚡ & +1🛡️ restored!';
+        } else {
+          _statusFeed = '🔥 $_comboCount× Sweep Combo! +1⚡ Energy Surge!';
+        }
+        _audio.play('energy');
+      }
     }
 
     final revealedCount = _tiles
@@ -1581,8 +1657,21 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _tiles[tr][tc].warpTriggered = true;
       _tiles[tr][tc].encryptionLayers = 0;
       _triggerWarpAnimation();
-      _statusFeed =
-          'Warp Node jumped from (${r + 1}, ${c + 1}) to (${tr + 1}, ${tc + 1})!';
+      if (_activeConfig.isOverclock &&
+          _activeDirective == OverclockDirective.quantumLink) {
+        for (final (sr, sc) in [(tr, tc), ..._neighbors(tr, tc)]) {
+          final st = _tiles[sr][sc];
+          if (!st.revealed) {
+            st.scanned = true;
+            if (st.isGlitch) st.scannedGlitch = true;
+          }
+        }
+        _statusFeed =
+            '🔗 Quantum Warp (${r + 1},${c + 1}) → (${tr + 1},${tc + 1}) + 3×3 Exit Scan!';
+      } else {
+        _statusFeed =
+            'Warp Node jumped from (${r + 1}, ${c + 1}) to (${tr + 1}, ${tc + 1})!';
+      }
       if (!_tiles[tr][tc].revealed) {
         _revealTile(tr, tc, playSound: false);
       }
@@ -1702,8 +1791,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         if (_overclockWave > _bestOverclockWave) {
           _bestOverclockWave = _overclockWave;
         }
+        final wave3bv = _computeBoard3BV() / max(1, _elapsedSeconds.value);
+        if (wave3bv > _runBest3bvSec) _runBest3bvSec = wave3bv;
         _statusFeed =
-            'Wave $_overclockWave Cleared in ${_elapsedSeconds.value}s! Tap "Next Wave" to push further.';
+            'Wave $_overclockWave Cleared in ${_elapsedSeconds.value}s (${wave3bv.toStringAsFixed(2)} 3BV/s)! Tap "Next Wave" to push further.';
       } else {
         if (_levelIdx + 1 > _maxUnlockedLevel &&
             _levelIdx + 1 < kLevels.length) {
@@ -1741,11 +1832,89 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       } else if (_isDailyMode) {
         _statusFeed = 'Daily Challenge failed! Tap refresh to retry today\'s seed.';
       } else {
-        _statusFeed = kLevels[_levelIdx].isOverclock
-            ? 'Overclock failed on Wave $_overclockWave! Tap refresh to restart.'
-            : 'Out of Shields! Tap the refresh icon to try again.';
+        if (kLevels[_levelIdx].isOverclock) {
+          _statusFeed =
+              'Overclock failed on Wave $_overclockWave! Tap refresh to restart.';
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _showOverclockSummaryDialog();
+          });
+        } else {
+          _statusFeed = 'Out of Shields! Tap the refresh icon to try again.';
+        }
       }
     }
+  }
+
+  void _showOverclockSummaryDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        Widget row(String label, String value) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(label, style: TextStyle(color: scheme.onSurfaceVariant)),
+                  Text(value,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                ],
+              ),
+            );
+
+        return AlertDialog(
+          icon: Icon(Icons.bolt_rounded, color: scheme.primary, size: 32),
+          title: const Text('Overclock Run Summary'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              row('Waves Reached', 'Wave $_overclockWave (Best: $_bestOverclockWave)'),
+              row('Tiles Swept', '$_runTilesSwept'),
+              row('Peak Sweep Combo', '$_runPeakCombo×'),
+              row(
+                'Peak Wave Speed',
+                _runBest3bvSec > 0
+                    ? '${_runBest3bvSec.toStringAsFixed(2)} 3BV/s'
+                    : '—',
+              ),
+              if (_runDirectivesDrafted.isNotEmpty) ...[
+                const Divider(height: 18),
+                Text(
+                  'Directives Drafted:',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: _runDirectivesDrafted
+                      .map((d) => Chip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text('${d.icon} ${d.title}'),
+                          ))
+                      .toList(),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _loadLevel(_levelIdx);
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('New Run'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   void _copyCurrentSeed() {
@@ -2540,13 +2709,15 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     final cfg = _activeConfig;
     final scheme = Theme.of(context).colorScheme;
     final shieldsStr = '${'🛡️' * _shields}${'○' * (3 - _shields)}';
-    final titleText = cfg.isDaily
+    final comboSuffix = (!_gameOver && _comboCount >= 3) ? ' • $_comboCount×🔥' : '';
+    final aegisSuffix = (!_gameOver && _aegisBufferActive) ? ' 💠' : '';
+    final titleText = (cfg.isDaily
         ? 'Daily • $_dailyStreak🔥'
         : (cfg.isOverclock
             ? (_activeDirective != null
                 ? 'Wave $_overclockWave • ${_activeDirective!.icon} ${_activeDirective!.title}'
                 : 'Overclock • Wave $_overclockWave')
-            : cfg.name);
+            : cfg.name)) + aegisSuffix + comboSuffix;
 
     return Scaffold(
       appBar: AppBar(
