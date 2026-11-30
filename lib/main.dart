@@ -682,6 +682,24 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   List<String> _recentSeeds = [];
   bool _showWinBurst = false;
 
+  // v2.0.0 Kernel Upgrades & Data Shards
+  int _dataShards = 0;
+  int _upgCapacitor = 0; // 0..3: +1 starting energy per tier
+  int _upgHull = 0;      // 0..3: +1 max shield at T1, 15/25/35% deflect chance
+  int _upgSubroutine = 0; // 0..3: T1 Radar 2⚡, T2 EMP 3⚡, T3 +1⚡ on NF clear
+  int _upgReroll = 0;    // 0..3: 1..3 Directive rerolls per Overclock run
+  int _runRerollsLeft = 0;
+
+  int get _maxShields => _upgHull >= 1 ? 4 : 3;
+  int get _radarCost => _upgSubroutine >= 1 ? 2 : 3;
+  int get _empCost => _upgSubroutine >= 2 ? 3 : 4;
+  double get _hullDeflectChance => switch (_upgHull) {
+        1 => 0.15,
+        2 => 0.25,
+        3 => 0.35,
+        _ => 0.0,
+      };
+
   SharedPreferences? _prefs;
 
   Future<SharedPreferences> _getPrefs() async =>
@@ -691,6 +709,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     final prefs = await _getPrefs();
     if (!mounted) return;
     setState(() {
+      _dataShards = prefs.getInt('data_shards') ?? 0;
+      _upgCapacitor = (prefs.getInt('upg_capacitor') ?? 0).clamp(0, 3);
+      _upgHull = (prefs.getInt('upg_hull') ?? 0).clamp(0, 3);
+      _upgSubroutine = (prefs.getInt('upg_subroutine') ?? 0).clamp(0, 3);
+      _upgReroll = (prefs.getInt('upg_reroll') ?? 0).clamp(0, 3);
       _statNoFlagWins = prefs.getInt('stat_nf_wins') ?? 0;
       _best3bvPerSec = prefs.getDouble('best_3bv_sec') ?? 0.0;
       _recentSeeds = prefs.getStringList('recent_seeds') ?? [];
@@ -733,6 +756,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   Future<void> _saveProgress() async {
     final prefs = await _getPrefs();
     await prefs.setInt('max_unlocked_level', _maxUnlockedLevel);
+    await prefs.setInt('data_shards', _dataShards);
+    await prefs.setInt('upg_capacitor', _upgCapacitor);
+    await prefs.setInt('upg_hull', _upgHull);
+    await prefs.setInt('upg_subroutine', _upgSubroutine);
+    await prefs.setInt('upg_reroll', _upgReroll);
     await prefs.setInt('stat_nf_wins', _statNoFlagWins);
     await prefs.setDouble('best_3bv_sec', _best3bvPerSec);
     await prefs.setStringList('recent_seeds', _recentSeeds);
@@ -907,6 +935,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _runTilesSwept = 0;
       _runBest3bvSec = 0.0;
       _runDirectivesDrafted.clear();
+      _runRerollsLeft = _upgReroll;
     }
 
     _comboCount = 0;
@@ -923,7 +952,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         case OverclockDirective.firewallBounty:
           extraEncrypted += 3;
         case OverclockDirective.emergencyRestore:
-          _shields = min(3, _shields + 1);
+          _shields = min(_maxShields, _shields + 1);
           _energy += 1;
           extraGlitches += 2;
         case OverclockDirective.deepScan:
@@ -955,8 +984,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _numGlitches = glitchCount;
       _numEncrypted = encryptedCount;
       if (!keepOverclockRun) {
-        _shields = 3;
-        _energy = cfg.isTutorial ? 4 : 2;
+        _shields = _maxShields;
+        _energy = (cfg.isTutorial ? 4 : 2) + _upgCapacitor;
       }
       _elapsedSeconds.value = 0;
       _highlightedNeighbors = const {};
@@ -1354,7 +1383,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _audio.play('emp');
 
     setState(() {
-      _energy -= 4;
+      _energy -= _empCost;
       _statEmpFired++;
       _activeTool = ActiveTool.none;
       target.flagged = true;
@@ -1540,7 +1569,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _audio.play('ability');
 
     setState(() {
-      _energy -= 3;
+      _energy -= _radarCost;
       _activeTool = ActiveTool.none;
 
       int found = 0;
@@ -1591,6 +1620,14 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         _audio.play('patch');
         _statusFeed =
             '💠 Aegis Protocol auto-patched Glitch at (${r + 1}, ${c + 1})! Shields intact.';
+        return;
+      }
+      if (_hullDeflectChance > 0 && _rng.nextDouble() < _hullDeflectChance) {
+        tile.patched = true;
+        HapticFeedback.mediumImpact();
+        _audio.play('patch');
+        _statusFeed =
+            '🛡️ Reinforced Hull deflected Glitch at (${r + 1}, ${c + 1})!';
         return;
       }
       tile.triggeredGlitch = true;
@@ -1782,8 +1819,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         if (isNewBest) {
           _dailyBestTime = _elapsedSeconds.value;
         }
+        final earned = 30 + min<int>(20, _dailyStreak * 2);
+        _dataShards += earned;
         _statusFeed =
-            'Daily Cleared in ${_elapsedSeconds.value}s! Streak: $_dailyStreak day(s) 🔥';
+            'Daily Cleared in ${_elapsedSeconds.value}s (+$earned💎)! Streak: $_dailyStreak day(s) 🔥';
       } else if (cfg.isTutorial) {
         _statusFeed =
             'Training Complete in ${_elapsedSeconds.value}s! Tap "Next Sector" to begin Sector 01.';
@@ -1793,8 +1832,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         }
         final wave3bv = _computeBoard3BV() / max(1, _elapsedSeconds.value);
         if (wave3bv > _runBest3bvSec) _runBest3bvSec = wave3bv;
+        final waveShards = 15 + (_overclockWave * 4);
+        _dataShards += waveShards;
         _statusFeed =
-            'Wave $_overclockWave Cleared in ${_elapsedSeconds.value}s (${wave3bv.toStringAsFixed(2)} 3BV/s)! Tap "Next Wave" to push further.';
+            'Wave $_overclockWave Cleared (+$waveShards💎 • ${wave3bv.toStringAsFixed(2)} 3BV/s)! Tap "Next Wave" to push further.';
       } else {
         if (_levelIdx + 1 > _maxUnlockedLevel &&
             _levelIdx + 1 < kLevels.length) {
@@ -1817,9 +1858,13 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         }
         _recordRecentSeed(_shareCode);
 
+        final nfBonus = !_placedAnyFlagThisGame ? 10 : 0;
+        final sectorShards = 15 + (_levelIdx * 5) + nfBonus;
+        _dataShards += sectorShards;
+
         final recordTag = isNewBest ? ' (New Best!)' : '';
         final nfTag = !_placedAnyFlagThisGame ? ' • NF' : '';
-        final bvTag = ' • ${_last3bv}BV (${_last3bvPerSec.toStringAsFixed(2)}/s)$nfTag';
+        final bvTag = ' • ${_last3bv}BV (${_last3bvPerSec.toStringAsFixed(2)}/s)$nfTag • +$sectorShards💎';
         _statusFeed = _levelIdx == 5
             ? 'Core Matrix Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag! Overclock Mode unlocked!'
             : 'Sector Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag!';
@@ -1929,9 +1974,13 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   }
 
   void _showDirectivePicker() {
-    final pool = List<OverclockDirective>.from(OverclockDirective.values)
-      ..shuffle(_rng);
-    final choices = pool.take(3).toList();
+    List<OverclockDirective> drawChoices() {
+      final pool = List<OverclockDirective>.from(OverclockDirective.values)
+        ..shuffle(_rng);
+      return pool.take(3).toList();
+    }
+
+    var choices = drawChoices();
 
     showModalBottomSheet<void>(
       context: context,
@@ -1940,7 +1989,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       showDragHandle: false,
       builder: (context) {
         final scheme = Theme.of(context).colorScheme;
-        return SafeArea(
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
             child: Column(
@@ -1951,12 +2002,24 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                   children: [
                     Icon(Icons.memory_rounded, color: scheme.primary),
                     const SizedBox(width: 8),
-                    Text(
-                      'Wave ${_overclockWave + 1} System Directive',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                    Expanded(
+                      child: Text(
+                        'Wave ${_overclockWave + 1} Directive',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                      ),
                     ),
+                    if (_runRerollsLeft > 0)
+                      TextButton.icon(
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _runRerollsLeft--);
+                          setSheetState(() => choices = drawChoices());
+                        },
+                        icon: const Icon(Icons.casino_rounded, size: 18),
+                        label: Text('Reroll ($_runRerollsLeft)'),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -2027,6 +2090,178 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
               ],
             ),
           ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+
+  void _showKernelUpgradesSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            Widget upgradeCard({
+              required String icon,
+              required String title,
+              required String subtitle,
+              required int tier,
+              required VoidCallback onBuy,
+            }) {
+              final maxed = tier >= 3;
+              final cost = (tier + 1) * 40;
+              final canAfford = !maxed && _dataShards >= cost;
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                color: scheme.surfaceContainerHigh,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Text(icon, style: const TextStyle(fontSize: 28)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  title,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: scheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    maxed ? 'MAX' : 'Tier $tier/3',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: scheme.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: canAfford
+                            ? () {
+                                HapticFeedback.mediumImpact();
+                                _audio.play('energy');
+                                setState(() {
+                                  _dataShards -= cost;
+                                  onBuy();
+                                });
+                                _saveProgress();
+                                setSheetState(() {});
+                              }
+                            : null,
+                        child: Text(maxed ? 'Maxed' : '$cost💎'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Kernel Upgrades',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                        Chip(
+                          avatar: const Text('💎'),
+                          label: Text(
+                            '$_dataShards Shards',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Earn Data Shards by clearing Sectors, Daily seeds, and Overclock waves.',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 14),
+                    upgradeCard(
+                      icon: '⚡',
+                      title: 'Capacitor Expansion',
+                      subtitle:
+                          'Start every run with +$_upgCapacitor⚡ Energy (Next: +${min(3, _upgCapacitor + 1)}⚡)',
+                      tier: _upgCapacitor,
+                      onBuy: () => _upgCapacitor++,
+                    ),
+                    upgradeCard(
+                      icon: '🛡️',
+                      title: 'Reinforced Hull',
+                      subtitle:
+                          'Max $_maxShields🛡️ Shields • ${(_hullDeflectChance * 100).round()}% Glitch deflect chance',
+                      tier: _upgHull,
+                      onBuy: () => _upgHull++,
+                    ),
+                    upgradeCard(
+                      icon: '📡',
+                      title: 'Subroutine Overclock',
+                      subtitle:
+                          'T1: Radar costs 2⚡ • T2: EMP costs 3⚡ • T3: Overclock efficiency',
+                      tier: _upgSubroutine,
+                      onBuy: () => _upgSubroutine++,
+                    ),
+                    upgradeCard(
+                      icon: '🎲',
+                      title: 'Directive Reroll',
+                      subtitle:
+                          'Start Overclock runs with $_upgReroll Directive reroll(s) (Next: ${min(3, _upgReroll + 1)})',
+                      tier: _upgReroll,
+                      onBuy: () => _upgReroll++,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -2708,7 +2943,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   Widget build(BuildContext context) {
     final cfg = _activeConfig;
     final scheme = Theme.of(context).colorScheme;
-    final shieldsStr = '${'🛡️' * _shields}${'○' * (3 - _shields)}';
+    final shieldsStr = '${'🛡️' * _shields}${'○' * max(0, _maxShields - _shields)}';
     final comboSuffix = (!_gameOver && _comboCount >= 3) ? ' • $_comboCount×🔥' : '';
     final aegisSuffix = (!_gameOver && _aegisBufferActive) ? ' 💠' : '';
     final titleText = (cfg.isDaily
@@ -2739,6 +2974,14 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         ),
         centerTitle: false,
         actions: [
+          TextButton.icon(
+            onPressed: _showKernelUpgradesSheet,
+            icon: const Text('💎', style: TextStyle(fontSize: 15)),
+            label: Text(
+              '$_dataShards',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.bar_chart_rounded),
             tooltip: 'Career Stats & Seed',
@@ -3026,8 +3269,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                     ),
                     ButtonSegment<ActiveTool>(
                       value: ActiveTool.radar,
-                      enabled: !_gameOver && _energy >= 3,
-                      label: const Text('Radar 3⚡', maxLines: 1, softWrap: false),
+                      enabled: !_gameOver && _energy >= _radarCost,
+                      label: Text('Radar $_radarCost⚡', maxLines: 1, softWrap: false),
                     ),
                   ],
                 ),
@@ -3040,11 +3283,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                   if (!_gameOver)
                     Expanded(
                       child: FilledButton.tonalIcon(
-                        onPressed: (!_firstClick && _energy >= 4)
+                        onPressed: (!_firstClick && _energy >= _empCost)
                             ? _triggerEmpPulse
                             : null,
                         icon: const Icon(Icons.bolt_rounded, size: 18),
-                        label: const Text('EMP (4⚡)', maxLines: 1),
+                        label: Text('EMP ($_empCost⚡)', maxLines: 1),
                       ),
                     ),
                   if (!_gameOver) const SizedBox(width: 8),
