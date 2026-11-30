@@ -294,6 +294,7 @@ class Tile {
 
   int adjacentGlitches = 0;
   bool isLiarTile = false;
+  int revealDelayMs = 0;
   (int, int)? warpTarget;
 
   Tile(this.r, this.c);
@@ -651,6 +652,14 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     return '$_rows-$seedCode';
   }
 
+  int _statNoFlagWins = 0;
+  double _best3bvPerSec = 0.0;
+  int _last3bv = 0;
+  double _last3bvPerSec = 0.0;
+  bool _placedAnyFlagThisGame = false;
+  List<String> _recentSeeds = [];
+  bool _showWinBurst = false;
+
   SharedPreferences? _prefs;
 
   Future<SharedPreferences> _getPrefs() async =>
@@ -660,6 +669,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     final prefs = await _getPrefs();
     if (!mounted) return;
     setState(() {
+      _statNoFlagWins = prefs.getInt('stat_nf_wins') ?? 0;
+      _best3bvPerSec = prefs.getDouble('best_3bv_sec') ?? 0.0;
+      _recentSeeds = prefs.getStringList('recent_seeds') ?? [];
       _maxUnlockedLevel =
           (prefs.getInt('max_unlocked_level') ?? 1).clamp(1, kLevels.length - 1);
       _bestOverclockWave = prefs.getInt('best_overclock_wave') ?? 0;
@@ -699,6 +711,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   Future<void> _saveProgress() async {
     final prefs = await _getPrefs();
     await prefs.setInt('max_unlocked_level', _maxUnlockedLevel);
+    await prefs.setInt('stat_nf_wins', _statNoFlagWins);
+    await prefs.setDouble('best_3bv_sec', _best3bvPerSec);
+    await prefs.setStringList('recent_seeds', _recentSeeds);
     await prefs.setInt('best_overclock_wave', _bestOverclockWave);
     await prefs.setBool('flag_first_mode', _flagFirstMode);
     await prefs.setInt('daily_streak', _dailyStreak);
@@ -778,6 +793,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _firstClick = true;
       _gameOver = false;
       _levelCleared = false;
+      _placedAnyFlagThisGame = false;
+      _showWinBurst = false;
       _tiles = List.generate(
         _rows,
         (r) => List.generate(_cols, (c) => Tile(r, c)),
@@ -835,6 +852,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _firstClick = true;
       _gameOver = false;
       _levelCleared = false;
+      _placedAnyFlagThisGame = false;
+      _showWinBurst = false;
       _tiles = List.generate(
         _rows,
         (r) => List.generate(_cols, (c) => Tile(r, c)),
@@ -907,6 +926,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _firstClick = true;
       _gameOver = false;
       _levelCleared = false;
+      _placedAnyFlagThisGame = false;
+      _showWinBurst = false;
       _tiles = List.generate(
         _rows,
         (r) => List.generate(_cols, (c) => Tile(r, c)),
@@ -1381,6 +1402,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     if (tile.revealed || tile.flagged) return;
 
     setState(() {
+      _tiles[r][c].revealDelayMs = 0;
       _revealTile(r, c, playSound: true);
       _updateTutorialCoach();
       _checkWin();
@@ -1432,6 +1454,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _audio.play('flag');
     setState(() {
       tile.flagged = !tile.flagged;
+    if (tile.flagged) _placedAnyFlagThisGame = true;
       if (!tile.flagged) tile.empLocked = false;
       _statusFeed = tile.flagged
           ? 'Flagged tile (${r + 1}, ${c + 1}).'
@@ -1573,8 +1596,56 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
 
     if (tile.adjacentGlitches == 0) {
       for (final (nr, nc) in _neighbors(r, c)) {
+        final neighbor = _tiles[nr][nc];
+        if (!neighbor.revealed && !neighbor.flagged) {
+          neighbor.revealDelayMs = (tile.revealDelayMs + 16).clamp(0, 240);
+        }
         _revealTile(nr, nc, playSound: false);
       }
+    }
+  }
+
+  int _computeBoard3BV() {
+    final visited = List.generate(_rows, (_) => List.filled(_cols, false));
+    int clicks = 0;
+
+    for (int r = 0; r < _rows; r++) {
+      for (int c = 0; c < _cols; c++) {
+        final t = _tiles[r][c];
+        if (t.isGlitch || t.adjacentGlitches != 0 || visited[r][c]) continue;
+        clicks++;
+        final queue = <(int, int)>[(r, c)];
+        visited[r][c] = true;
+        while (queue.isNotEmpty) {
+          final (cr, cc) = queue.removeLast();
+          for (final (nr, nc) in _neighbors(cr, cc)) {
+            final nt = _tiles[nr][nc];
+            if (nt.isGlitch || visited[nr][nc]) continue;
+            visited[nr][nc] = true;
+            if (nt.adjacentGlitches == 0) {
+              queue.add((nr, nc));
+            }
+          }
+        }
+      }
+    }
+
+    for (int r = 0; r < _rows; r++) {
+      for (int c = 0; c < _cols; c++) {
+        final t = _tiles[r][c];
+        if (!t.isGlitch && !visited[r][c]) {
+          clicks++;
+        }
+      }
+    }
+    return max(1, clicks);
+  }
+
+  void _recordRecentSeed(String codeStr) {
+    _recentSeeds.remove(codeStr);
+    _recentSeeds.insert(0, codeStr);
+    if (_recentSeeds.length > 10) {
+      _recentSeeds = _recentSeeds.sublist(0, 10);
     }
   }
 
@@ -1643,10 +1714,24 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         if (isNewBest) {
           _bestTimes[_levelIdx] = _elapsedSeconds.value;
         }
+        _showWinBurst = true;
+        if (!_placedAnyFlagThisGame) {
+          _statNoFlagWins++;
+        }
+        final elapsed = max(1, _elapsedSeconds.value);
+        _last3bv = _computeBoard3BV();
+        _last3bvPerSec = _last3bv / elapsed;
+        if (_last3bvPerSec > _best3bvPerSec) {
+          _best3bvPerSec = _last3bvPerSec;
+        }
+        _recordRecentSeed(_shareCode);
+
         final recordTag = isNewBest ? ' (New Best!)' : '';
+        final nfTag = !_placedAnyFlagThisGame ? ' • NF' : '';
+        final bvTag = ' • ${_last3bv}BV (${_last3bvPerSec.toStringAsFixed(2)}/s)$nfTag';
         _statusFeed = _levelIdx == 5
-            ? 'Core Matrix Cleared in ${_elapsedSeconds.value}s$recordTag! Overclock Mode unlocked!'
-            : 'Sector Cleared in ${_elapsedSeconds.value}s$recordTag! Tap "Next Sector" to continue.';
+            ? 'Core Matrix Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag! Overclock Mode unlocked!'
+            : 'Sector Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag!';
       }
       _saveProgress();
     } else {
@@ -1770,6 +1855,75 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                     ),
                   );
                 }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showRecentSeedsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Recent Seed History',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _recentSeeds.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (context, idx) {
+                      final seedCode = _recentSeeds[idx];
+                      return ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        tileColor: scheme.surfaceContainerHigh,
+                        leading: const Icon(Icons.tag_rounded),
+                        title: Text(
+                          seedCode,
+                          style: const TextStyle(fontFamily: 'monospace'),
+                        ),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.copy_rounded, size: 20),
+                          tooltip: 'Copy Seed',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: seedCode));
+                            HapticFeedback.selectionClick();
+                            Navigator.pop(context);
+                            setState(() => _statusFeed = 'Copied $seedCode');
+                          },
+                        ),
+                        onTap: () {
+                          Navigator.pop(context);
+                          final parts = seedCode.split('-');
+                          if (parts.length == 2) {
+                            final sz = int.tryParse(parts[0]) ?? 10;
+                            final parsedSeed = int.tryParse(parts[1], radix: 36) ??
+                                parts[1].hashCode;
+                            _loadCustomSeed(gridSize: sz, seed: parsedSeed);
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
               ],
             ),
           ),
@@ -1988,6 +2142,16 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                   _showCustomSeedDialog();
                 },
               ),
+              if (_recentSeeds.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.history_rounded),
+                  title: const Text('Recent Seed History'),
+                  subtitle: Text('${_recentSeeds.length} saved board codes • Tap to replay or copy'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showRecentSeedsSheet();
+                  },
+                ),
               const Divider(height: 1),
               ...List.generate(kLevels.length, (idx) {
                 final lvl = kLevels[idx];
@@ -2154,7 +2318,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         hintPos != null && hintPos.$1 == tile.r && hintPos.$2 == tile.c;
 
     if (!hasTileAnim) {
-      tileWidget = Container(
+      tileWidget = AnimatedContainer(
+        duration: Duration(milliseconds: 140 + tile.revealDelayMs),
+        curve: Curves.easeOutCubic,
         width: size,
         height: size,
         alignment: Alignment.center,
@@ -2615,6 +2781,23 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                                     scheme.errorContainer,
                                     flash * 0.35,
                                   ),
+                                  boxShadow: _showWinBurst
+                                      ? [
+                                          BoxShadow(
+                                            color: scheme.primary.withValues(alpha: 0.35),
+                                            blurRadius: 24,
+                                            spreadRadius: 2,
+                                          ),
+                                        ]
+                                      : (!_gameOver && _shields == 1
+                                          ? [
+                                              BoxShadow(
+                                                color: scheme.error.withValues(alpha: 0.28),
+                                                blurRadius: 16,
+                                                spreadRadius: 1,
+                                              ),
+                                            ]
+                                          : null),
                                   border: Border.all(
                                     color: borderColor,
                                     width: borderThickness,
