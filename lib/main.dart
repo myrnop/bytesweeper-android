@@ -50,6 +50,7 @@ class LevelConfig {
   final bool isOverclock;
   final bool isDaily;
   final bool isCustom;
+  final bool isBlitz;
 
   const LevelConfig({
     required this.name,
@@ -61,8 +62,17 @@ class LevelConfig {
     this.isOverclock = false,
     this.isDaily = false,
     this.isCustom = false,
+    this.isBlitz = false,
   });
 }
+
+const LevelConfig kBlitzLevel = LevelConfig(
+  name: 'Blitz Mode',
+  rows: 8,
+  cols: 8,
+  glitches: 10,
+  isBlitz: true,
+);
 
 const List<LevelConfig> kLevels = [
   LevelConfig(
@@ -557,6 +567,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
 
   int _levelIdx = 1;
   bool _isDailyMode = false;
+  bool _isBlitzMode = false;
+  int _blitzBoardsCleared = 0;
+  int _bestBlitzBoards = 0;
   LevelConfig? _customConfig;
   int _boardSeed = 0;
 
@@ -666,6 +679,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
 
   LevelConfig get _activeConfig {
     if (_customConfig != null) return _customConfig!;
+    if (_isBlitzMode) return kBlitzLevel;
     if (_isDailyMode) return kDailyLevel;
     return kLevels[_levelIdx];
   }
@@ -748,6 +762,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _maxUnlockedLevel =
           (prefs.getInt('max_unlocked_level') ?? 1).clamp(1, kLevels.length - 1);
       _bestOverclockWave = prefs.getInt('best_overclock_wave') ?? 0;
+      _bestBlitzBoards = prefs.getInt('best_blitz_boards') ?? 0;
       _flagFirstMode = prefs.getBool('flag_first_mode') ?? false;
 
       _dailyStreak = prefs.getInt('daily_streak') ?? 0;
@@ -793,6 +808,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     await prefs.setDouble('best_3bv_sec', _best3bvPerSec);
     await prefs.setStringList('recent_seeds', _recentSeeds);
     await prefs.setInt('best_overclock_wave', _bestOverclockWave);
+    await prefs.setInt('best_blitz_boards', _bestBlitzBoards);
     await prefs.setBool('flag_first_mode', _flagFirstMode);
     await prefs.setInt('daily_streak', _dailyStreak);
     await prefs.setString('last_daily_win_date', _lastDailyWinDate);
@@ -828,6 +844,15 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _gameOver) return;
+      if (_isBlitzMode) {
+        if (_elapsedSeconds.value <= 1) {
+          _elapsedSeconds.value = 0;
+          setState(() => _endGame(won: false));
+          return;
+        }
+        _elapsedSeconds.value--;
+        return;
+      }
       _elapsedSeconds.value++;
       if (_activeBoss == BossAnomaly.packetStorm &&
           !_firstClick &&
@@ -865,8 +890,56 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _radarController.forward(from: 0.0);
   }
 
+  void _loadBlitzMode({bool keepChain = false}) {
+    _stopTimer();
+    _isBlitzMode = true;
+    _isDailyMode = false;
+    _customConfig = null;
+    if (!keepChain) {
+      _blitzBoardsCleared = 0;
+    }
+    _boardSeed = Random().nextInt(2176782336);
+    _rng = Random(_boardSeed);
+    _hitController.reset();
+    _winController.reset();
+    _warpController.reset();
+    _empController.reset();
+    _radarController.reset();
+    _radarCenter = null;
+
+    final scaledGlitches = (10 + (_blitzBoardsCleared ~/ 2)).clamp(10, 18);
+    final scaledEncrypted = _blitzBoardsCleared >= 2 ? 2 : 0;
+
+    setState(() {
+      _rows = kBlitzLevel.rows;
+      _cols = kBlitzLevel.cols;
+      _numGlitches = scaledGlitches;
+      _numEncrypted = scaledEncrypted;
+      _shields = _maxShields;
+      if (!keepChain) {
+        _energy = 2 + _upgCapacitor;
+        _elapsedSeconds.value = 45;
+      }
+      _highlightedNeighbors = const {};
+      _activeTool = ActiveTool.none;
+      _firstClick = true;
+      _gameOver = false;
+      _levelCleared = false;
+      _placedAnyFlagThisGame = false;
+      _showWinBurst = false;
+      _tiles = List.generate(
+        _rows,
+        (r) => List.generate(_cols, (c) => Tile(r, c)),
+      );
+      _statusFeed = keepChain
+          ? '⚡ +12s! Blitz Board ${_blitzBoardsCleared + 1} ($scaledGlitches Glitches) — Keep sweeping!'
+          : '⏱️ Blitz Mode: 45s on the clock! Clear boards (+12s) • Glitches cost -8s.';
+    });
+  }
+
   void _loadDailyChallenge() {
     _stopTimer();
+    _isBlitzMode = false;
     _isDailyMode = true;
     _customConfig = null;
     _boardSeed = _todaySeed;
@@ -904,6 +977,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
 
   void _loadCustomSeed({required int gridSize, required int seed}) {
     _stopTimer();
+    _isBlitzMode = false;
     _isDailyMode = false;
     _boardSeed = seed.abs() % 2176782336; // fits cleanly in 6 base36 chars
     _rng = Random(_boardSeed);
@@ -963,6 +1037,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
 
   void _loadLevel(int idx, {bool keepOverclockRun = false}) {
     _stopTimer();
+    _isBlitzMode = false;
     _isDailyMode = false;
     _customConfig = null;
     _boardSeed = Random().nextInt(2176782336);
@@ -1073,6 +1148,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     HapticFeedback.selectionClick();
     if (_customConfig != null) {
       _loadCustomSeed(gridSize: _rows, seed: _boardSeed);
+    } else if (_isBlitzMode) {
+      _loadBlitzMode();
     } else if (_isDailyMode) {
       _loadDailyChallenge();
     } else {
@@ -1086,6 +1163,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         gridSize: _rows,
         seed: Random().nextInt(2176782336),
       );
+      return;
+    }
+    if (_isBlitzMode) {
+      _loadBlitzMode();
       return;
     }
     if (_isDailyMode) {
@@ -1694,6 +1775,15 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       HapticFeedback.heavyImpact();
       _audio.play('hit');
       _triggerHitAnimation();
+      if (_isBlitzMode) {
+        final nextTime = max(0, _elapsedSeconds.value - 8);
+        _elapsedSeconds.value = nextTime;
+        _statusFeed = '⏱️ Glitch Penalty (-8s) at (${r + 1}, ${c + 1})!';
+        if (nextTime <= 0) {
+          _endGame(won: false);
+        }
+        return;
+      }
       _shields -= 1;
       _statusFeed =
           'Hit a Glitch at (${r + 1}, ${c + 1})! $_shields Shield(s) left.';
@@ -1866,7 +1956,17 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _triggerWinCascade();
       final cfg = _activeConfig;
 
-      if (cfg.isCustom) {
+      if (cfg.isBlitz) {
+        _blitzBoardsCleared++;
+        if (_blitzBoardsCleared > _bestBlitzBoards) {
+          _bestBlitzBoards = _blitzBoardsCleared;
+        }
+        _dataShards += 8;
+        _elapsedSeconds.value = min(90, _elapsedSeconds.value + 12);
+        _saveProgress();
+        _loadBlitzMode(keepChain: true);
+        return;
+      } else if (cfg.isCustom) {
         _statusFeed =
             'Custom Seed $_shareCode Cleared in ${_elapsedSeconds.value}s!';
       } else if (cfg.isDaily) {
@@ -1935,7 +2035,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _saveProgress();
     } else {
       _saveProgress();
-      if (_customConfig != null) {
+      if (_isBlitzMode) {
+        final shardsEarned = _blitzBoardsCleared * 8;
+        _statusFeed =
+            '⏱️ Time Up! Cleared $_blitzBoardsCleared board(s) (Best: $_bestBlitzBoards • +$shardsEarned💎)';
+      } else if (_customConfig != null) {
         _statusFeed = 'Seed $_shareCode failed! Tap refresh to retry.';
       } else if (_isDailyMode) {
         _statusFeed = 'Daily Challenge failed! Tap refresh to retry today\'s seed.';
@@ -2543,6 +2647,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                       value: 'Wave $_bestOverclockWave',
                     ),
                     _StatCard(
+                      label: 'Best Blitz Chain',
+                      value: '$_bestBlitzBoards Boards',
+                    ),
+                    _StatCard(
                       label: 'Glitches Patched',
                       value: '$_statGlitchesPatched',
                     ),
@@ -2594,6 +2702,21 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                 onTap: () {
                   Navigator.pop(context);
                   _loadDailyChallenge();
+                },
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.timer_rounded,
+                  color: Theme.of(context).colorScheme.tertiary,
+                ),
+                title: const Text('Blitz Mode (Time Attack)'),
+                subtitle: Text(
+                  '45s clock • +12s per clear • -8s per Glitch • Best: $_bestBlitzBoards',
+                ),
+                selected: _isBlitzMode,
+                onTap: () {
+                  Navigator.pop(context);
+                  _loadBlitzMode();
                 },
               ),
               ListTile(
@@ -3018,18 +3141,22 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   Widget build(BuildContext context) {
     final cfg = _activeConfig;
     final scheme = Theme.of(context).colorScheme;
-    final shieldsStr = '${'🛡️' * _shields}${'○' * max(0, _maxShields - _shields)}';
+    final shieldsStr = cfg.isBlitz
+        ? '⚡ BLITZ'
+        : '${'🛡️' * _shields}${'○' * max(0, _maxShields - _shields)}';
     final comboSuffix = (!_gameOver && _comboCount >= 3) ? ' • $_comboCount×🔥' : '';
     final aegisSuffix = (!_gameOver && _aegisBufferActive) ? ' 💠' : '';
-    final titleText = (cfg.isDaily
-        ? 'Daily • $_dailyStreak🔥'
+    final titleText = (cfg.isBlitz
+        ? 'Blitz • Board ${_blitzBoardsCleared + 1}'
+        : (cfg.isDaily
+            ? 'Daily • $_dailyStreak🔥'
         : (cfg.isOverclock
             ? (_activeBoss != null
                 ? 'Wave $_overclockWave • ${_activeBoss!.icon} ${_activeBoss!.title}'
                 : (_activeDirective != null
                     ? 'Wave $_overclockWave • ${_activeDirective!.icon} ${_activeDirective!.title}'
                     : 'Overclock • Wave $_overclockWave'))
-            : cfg.name)) + aegisSuffix + comboSuffix;
+            : cfg.name))) + aegisSuffix + comboSuffix;
 
     return Scaffold(
       appBar: AppBar(
@@ -3145,9 +3272,15 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                       ValueListenableBuilder<int>(
                         valueListenable: _elapsedSeconds,
                         builder: (context, seconds, _) {
+                          final urgent = _isBlitzMode && seconds <= 10;
                           return Text(
-                            '${seconds}s',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
+                            _isBlitzMode ? '⏱️ ${seconds}s' : '${seconds}s',
+                            style: TextStyle(
+                              fontWeight: urgent ? FontWeight.bold : null,
+                              color: urgent
+                                  ? scheme.error
+                                  : scheme.onSurfaceVariant,
+                            ),
                           );
                         },
                       ),
