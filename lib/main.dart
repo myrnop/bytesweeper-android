@@ -300,6 +300,32 @@ class Tile {
   Tile(this.r, this.c);
 }
 
+enum BossAnomaly {
+  packetStorm,
+  blackoutSector,
+  mirrorMatrix,
+}
+
+extension BossAnomalyInfo on BossAnomaly {
+  String get title => switch (this) {
+        BossAnomaly.packetStorm => 'Packet Storm',
+        BossAnomaly.blackoutSector => 'Blackout Sector',
+        BossAnomaly.mirrorMatrix => 'Mirror Matrix',
+      };
+
+  String get icon => switch (this) {
+        BossAnomaly.packetStorm => '⛈️',
+        BossAnomaly.blackoutSector => '🌑',
+        BossAnomaly.mirrorMatrix => '🪞',
+      };
+
+  String get desc => switch (this) {
+        BossAnomaly.packetStorm => 'Re-encrypts a hidden safe tile every 10s',
+        BossAnomaly.blackoutSector => 'Masks numbers >3 tiles from your last sweep',
+        BossAnomaly.mirrorMatrix => 'Horizontally mirrors the grid (+2⚡ bonus)',
+      };
+}
+
 enum ActiveTool { none, flag, patch, radar }
 
 enum OverclockDirective {
@@ -538,6 +564,8 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   int _overclockWave = 1;
   int _bestOverclockWave = 0;
   OverclockDirective? _activeDirective;
+  BossAnomaly? _activeBoss;
+  (int, int)? _lastSweptPos;
   int _comboCount = 0;
   DateTime? _lastSafeRevealAt;
   bool _aegisBufferActive = false;
@@ -801,6 +829,26 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _gameOver) return;
       _elapsedSeconds.value++;
+      if (_activeBoss == BossAnomaly.packetStorm &&
+          !_firstClick &&
+          _elapsedSeconds.value % 10 == 0) {
+        final candidates = _tiles
+            .expand((row) => row)
+            .where((t) =>
+                !t.revealed &&
+                !t.flagged &&
+                !t.isGlitch &&
+                t.encryptionLayers == 0)
+            .toList();
+        if (candidates.isNotEmpty) {
+          final target = candidates[_rng.nextInt(candidates.length)];
+          setState(() {
+            target.encryptionLayers = 2;
+            _statusFeed =
+                '⛈️ Packet Storm encrypted (${target.r + 1}, ${target.c + 1})!';
+          });
+        }
+      }
     });
   }
 
@@ -941,6 +989,16 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     _comboCount = 0;
     _lastSafeRevealAt = null;
     _aegisBufferActive = false;
+    _lastSweptPos = null;
+    _activeBoss = null;
+
+    if (cfg.isOverclock && _overclockWave % 5 == 0) {
+      final bosses = BossAnomaly.values;
+      _activeBoss = bosses[(_overclockWave ~/ 5 - 1) % bosses.length];
+      if (_activeBoss == BossAnomaly.mirrorMatrix) {
+        _energy += 2;
+      }
+    }
 
     int extraGlitches = 0;
     int extraEncrypted = 0;
@@ -1002,7 +1060,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       _statusFeed = cfg.isTutorial
           ? 'Tutorial 1/4: Tap the highlighted tile (3, 3) to sweep a safe zone.'
           : (cfg.isOverclock
-              ? 'Overclock Wave $_overclockWave — $_numGlitches Glitches, $_numEncrypted 🔒.'
+              ? (_activeBoss != null
+                  ? '⚠️ BOSS WAVE $_overclockWave [${_activeBoss!.icon} ${_activeBoss!.title}]: ${_activeBoss!.desc}'
+                  : 'Overclock Wave $_overclockWave — $_numGlitches Glitches, $_numEncrypted 🔒.')
               : (_numEncrypted > 0
                   ? 'Loaded ${cfg.name} — $_numGlitches Glitches, $_numEncrypted 🔒.'
                   : 'Loaded ${cfg.name} — $_numGlitches Glitches detected.'));
@@ -1644,6 +1704,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     }
 
     _runTilesSwept++;
+    _lastSweptPos = (r, c);
     if (playSound) {
       final now = DateTime.now();
       if (_lastSafeRevealAt != null &&
@@ -1832,10 +1893,12 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         }
         final wave3bv = _computeBoard3BV() / max(1, _elapsedSeconds.value);
         if (wave3bv > _runBest3bvSec) _runBest3bvSec = wave3bv;
-        final waveShards = 15 + (_overclockWave * 4);
+        final bossBonus = _activeBoss != null ? 25 : 0;
+        final waveShards = 15 + (_overclockWave * 4) + bossBonus;
         _dataShards += waveShards;
-        _statusFeed =
-            'Wave $_overclockWave Cleared (+$waveShards💎 • ${wave3bv.toStringAsFixed(2)} 3BV/s)! Tap "Next Wave" to push further.';
+        _statusFeed = _activeBoss != null
+            ? '🏆 BOSS DEFEATED! Wave $_overclockWave (+$waveShards💎 incl. +25💎 Bounty)!'
+            : 'Wave $_overclockWave Cleared (+$waveShards💎 • ${wave3bv.toStringAsFixed(2)} 3BV/s)! Tap "Next Wave" to push further.';
       } else {
         if (_levelIdx + 1 > _maxUnlockedLevel &&
             _levelIdx + 1 < kLevels.length) {
@@ -2678,10 +2741,22 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
       } else {
         bg = scheme.surfaceContainerLowest;
         if (tile.adjacentGlitches > 0) {
-          label = tile.isLiarTile ? '${tile.adjacentGlitches}?' : '${tile.adjacentGlitches}';
-          fg = tile.isLiarTile
-              ? scheme.error
-              : _numberColor(tile.adjacentGlitches).harmonizeWith(scheme.primary);
+          final isBlackedOut = _activeBoss == BossAnomaly.blackoutSector &&
+              !_gameOver &&
+              !tile.scanned &&
+              _lastSweptPos != null &&
+              max((tile.r - _lastSweptPos!.$1).abs(),
+                      (tile.c - _lastSweptPos!.$2).abs()) >
+                  3;
+          if (isBlackedOut) {
+            label = '?';
+            fg = scheme.onSurfaceVariant.withValues(alpha: 0.55);
+          } else {
+            label = tile.isLiarTile ? '${tile.adjacentGlitches}?' : '${tile.adjacentGlitches}';
+            fg = tile.isLiarTile
+                ? scheme.error
+                : _numberColor(tile.adjacentGlitches).harmonizeWith(scheme.primary);
+          }
         }
       }
     } else if (tile.flagged) {
@@ -2949,9 +3024,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     final titleText = (cfg.isDaily
         ? 'Daily • $_dailyStreak🔥'
         : (cfg.isOverclock
-            ? (_activeDirective != null
-                ? 'Wave $_overclockWave • ${_activeDirective!.icon} ${_activeDirective!.title}'
-                : 'Overclock • Wave $_overclockWave')
+            ? (_activeBoss != null
+                ? 'Wave $_overclockWave • ${_activeBoss!.icon} ${_activeBoss!.title}'
+                : (_activeDirective != null
+                    ? 'Wave $_overclockWave • ${_activeDirective!.icon} ${_activeDirective!.title}'
+                    : 'Overclock • Wave $_overclockWave'))
             : cfg.name)) + aegisSuffix + comboSuffix;
 
     return Scaffold(
@@ -3162,7 +3239,10 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                                   padding: EdgeInsets.only(
                                     right: c == _cols - 1 ? 0 : spacing,
                                   ),
-                                  child: _buildTile(_tiles[r][c], tileSize),
+                                  child: _buildTile(
+                                    _tiles[r][_activeBoss == BossAnomaly.mirrorMatrix ? (_cols - 1 - c) : c],
+                                    tileSize,
+                                  ),
                                 );
                               }),
                             ),
