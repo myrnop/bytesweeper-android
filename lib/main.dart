@@ -399,6 +399,104 @@ extension OverclockDirectiveInfo on OverclockDirective {
         OverclockDirective.aegisProtocol => 'Start wave with -1⚡ Energy (min 0)',
       };
 }
+enum CyberTheme {
+  systemDynamic,
+  matrixPhosphor,
+  synthwaveNeon,
+  amberMainframe,
+}
+
+extension CyberThemeInfo on CyberTheme {
+  String get title => switch (this) {
+        CyberTheme.systemDynamic => 'System Dynamic',
+        CyberTheme.matrixPhosphor => 'Matrix Phosphor',
+        CyberTheme.synthwaveNeon => 'Synthwave Neon',
+        CyberTheme.amberMainframe => 'Amber Mainframe',
+      };
+
+  String get icon => switch (this) {
+        CyberTheme.systemDynamic => '🎨',
+        CyberTheme.matrixPhosphor => '🟢',
+        CyberTheme.synthwaveNeon => '🟣',
+        CyberTheme.amberMainframe => '🟡',
+      };
+
+  int get requiredAchievements => switch (this) {
+        CyberTheme.systemDynamic => 0,
+        CyberTheme.matrixPhosphor => 1,
+        CyberTheme.synthwaveNeon => 3,
+        CyberTheme.amberMainframe => 5,
+      };
+
+  Color? get seedColor => switch (this) {
+        CyberTheme.systemDynamic => null,
+        CyberTheme.matrixPhosphor => const Color(0xFF00E676),
+        CyberTheme.synthwaveNeon => const Color(0xFFFF2A85),
+        CyberTheme.amberMainframe => const Color(0xFFFFB300),
+      };
+}
+
+class TacticalAchievement {
+  final String id;
+  final String icon;
+  final String title;
+  final String desc;
+  final int rewardShards;
+
+  const TacticalAchievement({
+    required this.id,
+    required this.icon,
+    required this.title,
+    required this.desc,
+    required this.rewardShards,
+  });
+}
+
+const List<TacticalAchievement> kAchievements = [
+  TacticalAchievement(
+    id: 'first_boot',
+    icon: '🛡️',
+    title: 'First Boot',
+    desc: 'Clear your first Sector',
+    rewardShards: 15,
+  ),
+  TacticalAchievement(
+    id: 'ghost_protocol',
+    icon: '👻',
+    title: 'Ghost Protocol',
+    desc: 'Clear any Sector with 0 flags placed (No-Flag)',
+    rewardShards: 30,
+  ),
+  TacticalAchievement(
+    id: 'speed_demon',
+    icon: '⚡',
+    title: 'Speed Demon',
+    desc: 'Reach 2.00+ 3BV/s on a Sector clear',
+    rewardShards: 35,
+  ),
+  TacticalAchievement(
+    id: 'blitz_runner',
+    icon: '⏱️',
+    title: 'Blitz Runner',
+    desc: 'Chain 5+ board clears in a single Blitz run',
+    rewardShards: 35,
+  ),
+  TacticalAchievement(
+    id: 'boss_slayer',
+    icon: '🏆',
+    title: 'Boss Slayer',
+    desc: 'Defeat an Overclock Wave 5 Boss Anomaly',
+    rewardShards: 50,
+  ),
+  TacticalAchievement(
+    id: 'cyber_veteran',
+    icon: '🔥',
+    title: 'Cyber Veteran',
+    desc: 'Reach a 3-day Daily Challenge streak',
+    rewardShards: 40,
+  ),
+];
+
 class ByteSweeperApp extends StatefulWidget {
   final ColorScheme initialLight;
   final ColorScheme initialDark;
@@ -417,6 +515,11 @@ class _ByteSweeperAppState extends State<ByteSweeperApp>
     with WidgetsBindingObserver {
   late ColorScheme _lightScheme;
   late ColorScheme _darkScheme;
+  CyberTheme _activeTheme = CyberTheme.systemDynamic;
+
+  void _setTheme(CyberTheme theme) {
+    setState(() => _activeTheme = theme);
+  }
 
   @override
   void initState() {
@@ -450,12 +553,20 @@ class _ByteSweeperAppState extends State<ByteSweeperApp>
 
   @override
   Widget build(BuildContext context) {
+    final seed = _activeTheme.seedColor;
+    final effectiveLight = seed == null
+        ? _lightScheme
+        : ColorScheme.fromSeed(seedColor: seed, brightness: Brightness.light);
+    final effectiveDark = seed == null
+        ? _darkScheme
+        : ColorScheme.fromSeed(seedColor: seed, brightness: Brightness.dark);
+
     return MaterialApp(
       title: 'ByteSweeper',
       debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.system,
+      themeMode: seed == null ? ThemeMode.system : ThemeMode.dark,
       theme: ThemeData(
-        colorScheme: _lightScheme,
+        colorScheme: effectiveLight,
         useMaterial3: true,
         pageTransitionsTheme: const PageTransitionsTheme(
           builders: {
@@ -464,7 +575,7 @@ class _ByteSweeperAppState extends State<ByteSweeperApp>
         ),
       ),
       darkTheme: ThemeData(
-        colorScheme: _darkScheme,
+        colorScheme: effectiveDark,
         useMaterial3: true,
         pageTransitionsTheme: const PageTransitionsTheme(
           builders: {
@@ -472,7 +583,10 @@ class _ByteSweeperAppState extends State<ByteSweeperApp>
           },
         ),
       ),
-      home: const ByteSweeperScreen(),
+      home: ByteSweeperScreen(
+        activeTheme: _activeTheme,
+        onThemeChanged: _setTheme,
+      ),
     );
   }
 }
@@ -548,7 +662,14 @@ class _QuickTileGestureState extends State<_QuickTileGesture> {
 }
 
 class ByteSweeperScreen extends StatefulWidget {
-  const ByteSweeperScreen({super.key});
+  final CyberTheme activeTheme;
+  final ValueChanged<CyberTheme> onThemeChanged;
+
+  const ByteSweeperScreen({
+    super.key,
+    required this.activeTheme,
+    required this.onThemeChanged,
+  });
 
   @override
   State<ByteSweeperScreen> createState() => _ByteSweeperScreenState();
@@ -724,6 +845,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
   List<String> _recentSeeds = [];
   bool _showWinBurst = false;
 
+  // v2.3.0 Achievements & Themes
+  Set<String> _unlockedAchievements = {};
+
   // v2.0.0 Kernel Upgrades & Data Shards
   int _dataShards = 0;
   int _upgCapacitor = 0; // 0..3: +1 starting energy per tier
@@ -752,6 +876,16 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     if (!mounted) return;
     setState(() {
       _dataShards = prefs.getInt('data_shards') ?? 0;
+      _unlockedAchievements =
+          (prefs.getStringList('unlocked_achievements') ?? []).toSet();
+      final savedThemeIdx = (prefs.getInt('cyber_theme') ?? 0)
+          .clamp(0, CyberTheme.values.length - 1);
+      final restoredTheme = CyberTheme.values[savedThemeIdx];
+      if (_unlockedAchievements.length >= restoredTheme.requiredAchievements) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onThemeChanged(restoredTheme);
+        });
+      }
       _upgCapacitor = (prefs.getInt('upg_capacitor') ?? 0).clamp(0, 3);
       _upgHull = (prefs.getInt('upg_hull') ?? 0).clamp(0, 3);
       _upgSubroutine = (prefs.getInt('upg_subroutine') ?? 0).clamp(0, 3);
@@ -800,6 +934,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     final prefs = await _getPrefs();
     await prefs.setInt('max_unlocked_level', _maxUnlockedLevel);
     await prefs.setInt('data_shards', _dataShards);
+    await prefs.setStringList(
+        'unlocked_achievements', _unlockedAchievements.toList());
+    await prefs.setInt('cyber_theme', widget.activeTheme.index);
     await prefs.setInt('upg_capacitor', _upgCapacitor);
     await prefs.setInt('upg_hull', _upgHull);
     await prefs.setInt('upg_subroutine', _upgSubroutine);
@@ -1926,6 +2063,36 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
     }
   }
 
+  void _evaluateAchievements({bool defeatedBoss = false}) {
+    final newlyUnlocked = <TacticalAchievement>[];
+
+    void check(String id, bool condition) {
+      if (condition && !_unlockedAchievements.contains(id)) {
+        _unlockedAchievements.add(id);
+        newlyUnlocked.add(kAchievements.firstWhere((a) => a.id == id));
+      }
+    }
+
+    check('first_boot', _statSectorsCleared >= 1);
+    check('ghost_protocol', _statNoFlagWins >= 1);
+    check('speed_demon', _best3bvPerSec >= 2.0);
+    check('blitz_runner', _bestBlitzBoards >= 5);
+    check('boss_slayer', defeatedBoss);
+    check('cyber_veteran', _dailyStreak >= 3);
+
+    if (newlyUnlocked.isNotEmpty) {
+      int bonus = 0;
+      for (final a in newlyUnlocked) {
+        bonus += a.rewardShards;
+      }
+      _dataShards += bonus;
+      final first = newlyUnlocked.first;
+      _statusFeed =
+          '${first.icon} Achievement Unlocked: ${first.title} (+$bonus💎)!';
+      _audio.play('energy');
+    }
+  }
+
   void _checkWin() {
     if (_gameOver) return;
     final safeUnrevealed = _tiles
@@ -1963,6 +2130,7 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
         }
         _dataShards += 8;
         _elapsedSeconds.value = min(90, _elapsedSeconds.value + 12);
+        _evaluateAchievements();
         _saveProgress();
         _loadBlitzMode(keepChain: true);
         return;
@@ -2032,6 +2200,9 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
             ? 'Core Matrix Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag! Overclock Mode unlocked!'
             : 'Sector Cleared in ${_elapsedSeconds.value}s$recordTag$bvTag!';
       }
+      _evaluateAchievements(
+        defeatedBoss: cfg.isOverclock && _activeBoss != null,
+      );
       _saveProgress();
     } else {
       _saveProgress();
@@ -2582,6 +2753,120 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
                   child: const Text('Launch'),
                 ),
               ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showAchievementsAndThemesSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final unlockedCount = _unlockedAchievements.length;
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Cybernetic Themes',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            '$unlockedCount/${kAchievements.length} Unlocked',
+                            style: TextStyle(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: CyberTheme.values.map((theme) {
+                          final unlocked =
+                              unlockedCount >= theme.requiredAchievements;
+                          final selected = widget.activeTheme == theme;
+                          return ChoiceChip(
+                            avatar: Text(unlocked ? theme.icon : '🔒'),
+                            label: Text(
+                              unlocked
+                                  ? theme.title
+                                  : '${theme.title} (${theme.requiredAchievements}🏆)',
+                            ),
+                            selected: selected,
+                            onSelected: unlocked
+                                ? (_) {
+                                    HapticFeedback.selectionClick();
+                                    widget.onThemeChanged(theme);
+                                    _saveProgress();
+                                    setSheetState(() {});
+                                  }
+                                : null,
+                          );
+                        }).toList(),
+                      ),
+                      const Divider(height: 24),
+                      Text(
+                        'Tactical Achievements',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 10),
+                      ...kAchievements.map((ach) {
+                        final done = _unlockedAchievements.contains(ach.id);
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          color: done
+                              ? scheme.primaryContainer.withValues(alpha: 0.45)
+                              : scheme.surfaceContainerHigh,
+                          child: ListTile(
+                            leading: Text(
+                              done ? ach.icon : '🔒',
+                              style: const TextStyle(fontSize: 24),
+                            ),
+                            title: Text(
+                              ach.title,
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Text(ach.desc),
+                            trailing: Chip(
+                              label: Text(
+                                done ? 'Cleared' : '+${ach.rewardShards}💎',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ),
             );
           },
         );
@@ -3185,6 +3470,11 @@ class _ByteSweeperScreenState extends State<ByteSweeperScreen>
               '$_dataShards',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.emoji_events_rounded),
+            tooltip: 'Achievements & Themes',
+            onPressed: _showAchievementsAndThemesSheet,
           ),
           IconButton(
             icon: const Icon(Icons.bar_chart_rounded),
